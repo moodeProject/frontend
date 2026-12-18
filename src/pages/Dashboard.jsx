@@ -1,199 +1,710 @@
-import { DASHBOARD_STATS, WORKER_PINS, ALERTS, WORKER_STATUS_LIST, CHART_DATA, CHART_SUMMARY } from '../data/mockDashboard'
+import VitalValue from '../components/VitalValue';
+import '../styles/dashboardSosLayout.css';
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-} from 'recharts'
-import styles from './Dashboard.module.css'
+  AlertTriangle,
+  Eye,
+  HeartPulse,
+  ShieldAlert,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Link,
+  useNavigate,
+} from 'react-router-dom';
+import TopHeader from '../components/TopHeader';
+import StatusBadge from '../components/StatusBadge';
+import WorkerCard from '../components/WorkerCard';
+import { useDetections } from '../context/DetectionContext';
+import { useWorkers } from '../context/WorkerContext';
+import { getSOSList, resolveSOSRequest } from '../api/sos';
+import { getWorkerAlerts } from '../api/workerStatus';
+import { getNotifications } from '../api/notifications';
 
-const STATUS_COLOR = { danger: '#e53935', caution: '#ff9800', normal: '#4caf50' }
-const STATUS_LABEL = { danger: '위험', caution: '주의', normal: '정상' }
+const labelMap = {
+  normal: '정상',
+  warning: '주의',
+  danger: '위험',
+};
 
-const ALERT_STYLE = {
-  emergency: { bg: '#ffeaea', dot: '#e53935', badge: styles.alertBadgeEmergency },
-  caution:   { bg: '#fff7e6', dot: '#ff9800', badge: styles.alertBadgeCaution   },
-  normal:    { bg: '#f0faf2', dot: '#4caf50', badge: styles.alertBadgeNormal    },
+function detectionTarget(item) {
+  if (item.source === 'sensor-alert') return `/sensor-fall/${encodeURIComponent(item.deviceId)}?recordedAt=${encodeURIComponent(item.occurredAt || '')}`;
+  if (item.source === 'health-notification') return `/detections/health-notification/${encodeURIComponent(item.notificationId)}`;
+  if (item.category === 'fall') {
+    return `/incident/${item.id}`;
+  }
+
+  if (item.category === 'health') {
+    return `/detections/health/${item.id}`;
+  }
+
+  return `/detections/${item.id}`;
+}
+
+function zoneKey(zone) {
+  const value = String(zone || '').trim();
+
+  if (!value) return '미지정';
+
+  const match = value.match(/^([A-Za-z가-힣]+구역)/);
+
+  return match?.[1] || value;
+}
+
+function zoneState(workers) {
+  const grouped = new Map();
+
+  workers.forEach((worker) => {
+    const key = zoneKey(worker.zone);
+
+    if (!grouped.has(key)) {
+      grouped.set(key, {
+        name: key,
+        normal: 0,
+        warning: 0,
+        danger: 0,
+      });
+    }
+
+    const row = grouped.get(key);
+    const status =
+      worker.status === 'danger'
+        ? 'danger'
+        : worker.status === 'warning'
+          ? 'warning'
+          : 'normal';
+
+    row[status] += 1;
+  });
+
+  return [...grouped.values()]
+    .map((row) => ({
+      ...row,
+      level:
+        row.danger > 0
+          ? 'danger'
+          : row.warning > 0
+            ? 'warning'
+            : 'normal',
+    }))
+    .sort((a, b) =>
+      a.name.localeCompare(b.name, 'ko')
+    );
+}
+
+
+function formatIncidentTime(value) {
+  const date = new Date(value || 0);
+  return Number.isFinite(date.getTime()) ? {
+    time: date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }),
+    dateLabel: date.toLocaleDateString('ko-KR'),
+  } : { time: '--:--', dateLabel: '--' };
+}
+function extraSensorIncidents(alerts, workers) {
+  const rows = Array.isArray(alerts) ? alerts : [];
+  const result = [];
+  for (const alert of [...rows].sort((a,b) => new Date(b.recordedAt || 0) - new Date(a.recordedAt || 0))) {
+    const fallState = String(alert.fallState || '').toUpperCase();
+    const posture = String(alert.posture || '').toUpperCase();
+    if (!(['ACTION_REQUIRED','FALLING','FALLEN','UNCONSCIOUS'].includes(fallState)
+      || ['STUMBLE','COLLAPSE'].includes(posture) || alert.fallDetected === true)) continue;
+    if (result.some(existing => existing.deviceId === alert.deviceId &&
+      Math.abs(new Date(existing.occurredAt) - new Date(alert.recordedAt)) < 120000)) continue;
+    const worker = workers.find(w => String(w.deviceId || '').trim() === String(alert.deviceId || '').trim());
+    result.push({
+      id: 'sensor-fall-' + alert.deviceId + '-' + (alert.recordedAt || 'latest'),
+      source: 'sensor-alert', category: 'fall', level: 'danger', type: '추락/쓰러짐',
+      name: worker?.name || alert.deviceId || '미확인 작업자',
+      zone: worker?.zone || '-', occurredAt: alert.recordedAt,
+      ...formatIncidentTime(alert.recordedAt), deviceId: alert.deviceId,
+      detailDescription: '헬멧 센서에서 추락 또는 자세 붕괴가 감지되었습니다.',
+    });
+  }
+  return result;
+}
+function extraHealthIncidents(rows) {
+  return (Array.isArray(rows) ? rows : []).filter(raw =>
+    raw.hazardEventId == null && raw.sosId == null && String(raw.message || '').includes('건강 이상')
+  ).map(raw => {
+    const [name, zone] = String(raw.message || '').split(' · ');
+    return {
+      id: 'health-notification-' + raw.id, source: 'health-notification',
+      notificationId: raw.id, category: 'health', level: 'warning',
+      type: '건강 이상 감지', name: name || '미확인 작업자', zone: zone || '-',
+      occurredAt: raw.sentAt, ...formatIncidentTime(raw.sentAt),
+      detailDescription: raw.message || '작업자 건강 이상 알림',
+    };
+  });
+}
+function matchingServerIncident(record, events) {
+  const timestamp = new Date(record.occurredAt || 0).getTime();
+  return Number.isFinite(timestamp) && events.some(event =>
+    event.source === 'server' && event.category === record.category &&
+    event.name === record.name && record.name !== '미확인 작업자' &&
+    Math.abs(new Date(event.occurredAt || 0).getTime() - timestamp) <= 120000
+  );
 }
 
 export default function Dashboard() {
-  const now = new Date().toLocaleString('ko-KR', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
-  })
+  const {
+    workers,
+    refreshWorkerStatuses,
+    sensorLoading,
+    sensorError,
+  } = useWorkers();
+
+  const {
+    detections,
+    hazardSummary,
+    refreshHazardEvents,
+    hazardLoading,
+    hazardError,
+    hazardStreamConnected,
+  } = useDetections();
+
+  const workersRef = useRef(workers);
+  workersRef.current = workers;
+  const rightStackRef = useRef(null);
+  const alertHeaderRef = useRef(null);
+  const alertListRef = useRef(null);
+  const [visibleAlertCount, setVisibleAlertCount] = useState(5);
+
+  const [expandedStatus, setExpandedStatus] =
+    useState('');
+
+  const [sosList, setSosList] = useState([]);
+  const [sosError, setSosError] = useState('');
+  const [extraIncidents, setExtraIncidents] = useState([]);
+  const [dashboardUpdatedAt, setDashboardUpdatedAt] = useState(null);
+
+  const navigate = useNavigate();
+
+
+  const handleResolve = async (sosId) => {
+    if (!window.confirm('정말 SOS 경고를 끄시겠습니까?')) return;
+    try {
+      await resolveSOSRequest(sosId);
+      setSosList((prev) => prev.filter((s) => (s.sosId ?? s.id) !== sosId));
+      const refreshed = await getSOSList('REQUESTED');
+      if (Array.isArray(refreshed)) setSosList(refreshed);
+    } catch (e) {
+      alert(e.message || '처리 중 오류가 발생했습니다.');
+    }
+  };
+
+  // Worker summary reflects the latest worker/sensor API status, not historical unresolved incidents.
+  const attentionWorkers = workers;
+  const riskyWorkers = attentionWorkers.filter(
+    (worker) => worker.status !== 'normal'
+  );
+
+  const counts = attentionWorkers.reduce(
+    (acc, worker) => ({
+      ...acc,
+      [worker.status]:
+        (acc[worker.status] || 0) + 1,
+    }),
+    {}
+  );
+
+  const summary = [
+    {
+      key: 'all',
+      label: '현재 작업자',
+      value: workers.length,
+      unit: '명',
+      icon: Users,
+    },
+    {
+      key: 'normal',
+      label: '정상',
+      value: counts.normal || 0,
+      unit: '명',
+      icon: ShieldCheck,
+    },
+    {
+      key: 'warning',
+      label: '주의',
+      value: counts.warning || 0,
+      unit: '명',
+      icon: AlertTriangle,
+    },
+    {
+      key: 'danger',
+      label: '위험',
+      value: counts.danger || 0,
+      unit: '명',
+      icon: HeartPulse,
+    },
+  ];
+
+  const recentHazards = useMemo(
+    () =>
+      [...detections, ...extraIncidents.filter(item => !matchingServerIncident(item, detections))]
+        .sort(
+          (a, b) =>
+            new Date(b.occurredAt || 0).getTime() -
+            new Date(a.occurredAt || 0).getTime()
+        )
+        .slice(0, visibleAlertCount),
+    [detections, extraIncidents, visibleAlertCount]
+  );
+
+  const zones = useMemo(
+    () => zoneState(attentionWorkers),
+    [attentionWorkers]
+  );
+
+  // Match the real-time incident list to the height of the right-side panels.
+  useEffect(() => {
+    const side = rightStackRef.current;
+    if (!side) return;
+    const measure = () => {
+      const available = side.getBoundingClientRect().height
+        - (alertHeaderRef.current?.getBoundingClientRect().height || 54);
+      const firstRow = alertListRef.current?.querySelector('.alert-row');
+      const rowHeight = firstRow?.getBoundingClientRect().height || 98;
+      const count = Math.max(1, Math.min(100, Math.floor(Math.max(0, available) / Math.max(1, rowHeight))));
+      setVisibleAlertCount(prev => prev === count ? prev : count);
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(side);
+    if (alertHeaderRef.current) observer?.observe(alertHeaderRef.current);
+    window.addEventListener('resize', measure);
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [sosList.length, riskyWorkers.length, zones.length]);
+
+  const handleSummaryClick = (key) => {
+    if (key === 'warning' || key === 'danger') {
+      setExpandedStatus((current) =>
+        current === key ? '' : key
+      );
+      return;
+    }
+
+    if (key === 'all') {
+      navigate('/workers');
+    } else {
+      navigate(`/workers?status=${key}`);
+    }
+  };
+
+  const expandedWorkers = expandedStatus
+    ? attentionWorkers.filter(
+        (worker) => worker.status === expandedStatus
+      )
+    : [];
+
+  const refreshDashboard = useCallback(async () => {
+    const results = await Promise.allSettled([
+      refreshWorkerStatuses(),
+      refreshHazardEvents(),
+      Promise.allSettled([getWorkerAlerts(), getNotifications({ recipientType: 'MANAGER', page: 0, size: 100 })]).then(([fall, health]) => {
+        if (fall.status === 'rejected' && health.status === 'rejected') throw new Error('추가 감지 데이터 조회 실패');
+        setExtraIncidents([
+          ...extraSensorIncidents(fall.status === 'fulfilled' ? fall.value : [], workersRef.current),
+          ...extraHealthIncidents(health.status === 'fulfilled' ? health.value : []),
+        ]);
+      }),
+      getSOSList('REQUESTED').then(rows => {
+        if (!Array.isArray(rows)) throw new Error('SOS 응답 형식이 올바르지 않습니다.');
+        setSosList(rows);
+        setSosError('');
+      }).catch(error => {
+        setSosError(error?.message || 'SOS 조회 실패');
+        throw error;
+      }),
+    ]);
+    if (results.every(result => result.status === 'rejected')) {
+      throw new Error('홈 데이터를 갱신하지 못했습니다. 서버 연결을 확인해 주세요.');
+    }
+    setDashboardUpdatedAt(new Date());
+  }, [refreshWorkerStatuses, refreshHazardEvents]);
+
+  // Dashboard owns its refresh cadence: refresh every visible data section,
+  // not just the zone/worker card, without resetting the current page.
+  useEffect(() => {
+    refreshDashboard().catch(() => {});
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refreshDashboard().catch(() => {});
+    }, 5000);
+    const onFocus = () => refreshDashboard().catch(() => {});
+    const onVisible = () => { if (!document.hidden) onFocus(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [refreshDashboard]);
+
+  const hazardCountLabel = hazardSummary
+    ? `외부요인 ${hazardSummary.external ?? 0} · 건강 ${
+        hazardSummary.health ?? 0
+      } · 추락 ${hazardSummary.fall ?? 0}`
+    : `전체 ${detections.length}건`;
+
+  // SSE is an optional fast path; background API polling remains active every five seconds.
+  const hazardConnectionLabel = hazardStreamConnected ? '실시간 연결' : '5초 간격 서버 갱신';
 
   return (
-    <div className={styles.page}>
-      {/* 상단 */}
-      <div className={styles.topBar}>
-        <div>
-          <h1 className={styles.title}>실시간 현장 현황</h1>
-          <p className={styles.subtitle}>작업자 상태와 위험 상황을 한 눈에 확인하세요.</p>
-        </div>
-        <div className={styles.dateArea}>
-          <div className={styles.dateStr}>{now}</div>
-          <button className={styles.refresh} onClick={() => window.location.reload()}>↺ 새로고침</button>
-        </div>
-      </div>
+    <>
+      <TopHeader
+        title="통합 모니터링"
+        subtitle="현장 전체 실시간 현황"
+        onRefresh={refreshDashboard}
+        dataUpdatedAt={dashboardUpdatedAt}
+      />
 
-      {/* 요약 카드 */}
-      <div className={styles.statRow}>
-        <StatCard icon="👥" iconBg="#ddeeff" label="전체 작업자" value={DASHBOARD_STATS.totalWorkers} unit="명" />
-        <StatCard icon="✅" iconBg="#d4f5e2" label="정상 작업자" value={DASHBOARD_STATS.normalWorkers} unit="명" />
-        <StatCard icon="⚠️" iconBg="#fff0d0" label="위험 작업자" value={DASHBOARD_STATS.dangerWorkers} unit="명" />
-        <StatCard icon="🚨" iconBg="#ffe0e8" label="긴급 이벤트" value={DASHBOARD_STATS.emergencyEvents} unit="건" />
-      </div>
+      <div className="page-body dashboard-page">
+        {(sensorError || hazardError || sosError) && (
+          <div className="worker-filter-banner danger">
+            <span>
+              {[
+                sensorError
+                  ? `작업자 상태: ${sensorError}`
+                  : '',
+                hazardError
+                  ? `이상 감지: ${hazardError}`
+                  : '',
+                sosError ? `SOS: ${sosError}` : '',
+              ]
+                .filter(Boolean)
+                .join(' / ')}
+            </span>
+          </div>
+        )}
 
-      {/* 지도 + 알림 */}
-      <div className={styles.midRow}>
-        {/* 현장 작업자 위치 */}
-        <div className={styles.mapCard}>
-          <div className={styles.cardHeader}>
-            <span>📍 현장 작업자 위치</span>
-            <div className={styles.legend}>
-              {Object.entries(STATUS_COLOR).map(([k, c]) => (
-                <span key={k} className={styles.legendItem}>
-                  <span className={styles.legendDot} style={{ background: c }} />
-                  {STATUS_LABEL[k]}
-                </span>
-              ))}
-            </div>
-          </div>
-          <div className={styles.mapArea}>
-            {WORKER_PINS.map((pin) => (
-              <div
-                key={pin.id}
-                className={styles.pin}
-                style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-              >
-                <div className={styles.pinLabel}>{pin.name}</div>
-                <div
-                  className={styles.pinMarker}
-                  style={{ borderColor: STATUS_COLOR[pin.status] }}
-                >
-                  {pin.name[0]}
-                </div>
-                <div
-                  className={styles.pinArrow}
-                  style={{ borderTopColor: STATUS_COLOR[pin.status] }}
-                />
-              </div>
-            ))}
-          </div>
-        </div>
+        <section className="summary-grid">
+          {summary.map(
+            ({
+              key,
+              label,
+              value,
+              unit,
+              icon: Icon,
+            }) => {
+              const expandable =
+                key === 'warning' || key === 'danger';
 
-        {/* 실시간 알림 */}
-        <div className={styles.alertCard}>
-          <div className={styles.cardHeader}>
-            <span>🔔 실시간 알림</span>
-            <button className={styles.viewAll}>전체보기 &rsaquo;</button>
-          </div>
-          <div className={styles.alertList}>
-            {ALERTS.map((a) => {
-              const s = ALERT_STYLE[a.level]
+              const isExpanded =
+                expandedStatus === key;
+
               return (
-                <div key={a.id} className={styles.alertItem} style={{ background: s.bg }}>
-                  <div className={styles.alertLeft}>
-                    <span className={`${styles.alertBadge} ${s.badge}`}>{a.label}</span>
-                    <div>
-                      <div className={styles.alertText}>{a.text}</div>
-                      <div className={styles.alertMeta}>{a.zone} · {a.time}</div>
-                    </div>
+                <button
+                  key={key}
+                  className={`summary-card ${key} ${
+                    isExpanded ? 'selected' : ''
+                  }`}
+                  onClick={() =>
+                    handleSummaryClick(key)
+                  }
+                >
+                  <div>
+                    <span>{label}</span>
+                    <strong>
+                      {value}
+                      <small>{unit}</small>
+                    </strong>
                   </div>
-                  <button className={styles.confirmBtn}>확인</button>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      </div>
 
-      {/* 작업자 상태 목록 + 위험 이벤트 통계 */}
-      <div className={styles.botRow}>
-        {/* 작업자 상태 목록 */}
-        <div className={styles.statusCard}>
-          <div className={styles.cardHeader}>🔔 작업자 상태 목록</div>
-          <table className={styles.statusTable}>
-            <thead>
-              <tr>
-                {['작업자','구역','심박수','온도','상태','최종 업데이트'].map((h) => (
-                  <th key={h}>{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {WORKER_STATUS_LIST.map((w) => (
-                <tr key={w.id} className={styles.statusRow}>
-                  <td>
-                    <div className={styles.workerCell}>
-                      <span className={styles.statusDot} style={{ background: STATUS_COLOR[w.status] }} />
-                      {w.name}
-                    </div>
-                  </td>
-                  <td>{w.zone}</td>
-                  <td className={w.heartRate >= 100 ? styles.heartWarn : ''}>{w.heartRate} bpm</td>
-                  <td>{w.temp}</td>
-                  <td>{STATUS_LABEL[w.status]}</td>
-                  <td>{w.lastUpdate}</td>
-                </tr>
+                  <div className="summary-icon">
+                    <Icon size={19} />
+                  </div>
+
+                  {expandable && (
+                    <em className="summary-list-toggle">
+                      {isExpanded
+                        ? '목록 닫기 ▼'
+                        : '목록 보기 ▲'}
+                    </em>
+                  )}
+                </button>
+              );
+            }
+          )}
+        </section>
+
+        {expandedStatus && (
+          <section
+            className={`expanded-workers panel ${expandedStatus}`}
+          >
+            <div className="panel-title-row">
+              <div>
+                <strong>
+                  {labelMap[expandedStatus]} 작업자
+                </strong>
+                <span>
+                  {expandedWorkers.length}명
+                </span>
+              </div>
+
+              <button
+                className="icon-btn expanded-close"
+                onClick={() =>
+                  setExpandedStatus('')
+                }
+                aria-label="목록 닫기"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="expanded-worker-grid">
+              {expandedWorkers.map((worker) => (
+                <WorkerCard
+                  key={worker.id}
+                  worker={worker}
+                  compact
+                />
               ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* 위험 이벤트 통계 차트 */}
-        <div className={styles.chartCard}>
-          <div className={styles.cardHeader}>
-            <span>🔔 위험 이벤트 통계</span>
-            <span className={styles.chartDate}>2026.05.02</span>
-          </div>
-
-          <div className={styles.chartLegend}>
-            <span className={styles.legendDot} style={{ background: '#e53935' }} /> 사고 및 낙상
-            <span className={styles.legendDot} style={{ background: '#ff9800', marginLeft: 12 }} /> 건강 이상
-            <span className={styles.legendDot} style={{ background: '#2196f3', marginLeft: 12 }} /> 충돌 위험
-          </div>
-
-          <ResponsiveContainer width="100%" height={180}>
-            <LineChart data={CHART_DATA} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#f0f2f7" />
-              <XAxis dataKey="time" tick={{ fontSize: 11, fill: '#999' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#999' }} />
-              <Tooltip />
-              <Line type="monotone" dataKey="accident" stroke="#e53935" strokeWidth={2} dot={{ r: 3 }} name="사고 및 낙상" />
-              <Line type="monotone" dataKey="health"   stroke="#ff9800" strokeWidth={2} dot={{ r: 3 }} name="건강 이상" />
-              <Line type="monotone" dataKey="collision" stroke="#2196f3" strokeWidth={2} dot={{ r: 3 }} name="충돌 위험" />
-            </LineChart>
-          </ResponsiveContainer>
-
-          <div className={styles.chartSummary}>
-            <div className={styles.summaryBox} style={{ background: '#fff5f5' }}>
-              <div className={styles.summaryLabel}>사고 및 낙상</div>
-              <div className={styles.summaryNum}>{CHART_SUMMARY.accident} 건</div>
             </div>
-            <div className={styles.summaryBox} style={{ background: '#fffbf0' }}>
-              <div className={styles.summaryLabel}>건강 이상</div>
-              <div className={styles.summaryNum}>{CHART_SUMMARY.health} 건</div>
+
+            <div className="expanded-workers-footer">
+              <button
+                onClick={() =>
+                  navigate(
+                    `/workers?status=${expandedStatus}`
+                  )
+                }
+              >
+                {labelMap[expandedStatus]} 작업자
+                전체보기
+              </button>
             </div>
-            <div className={styles.summaryBox} style={{ background: '#f0f7ff' }}>
-              <div className={styles.summaryLabel}>충돌 위험</div>
-              <div className={styles.summaryNum}>{CHART_SUMMARY.collision} 건</div>
+          </section>
+        )}
+
+        <div className="dashboard-grid">
+          <section className="panel alert-panel">
+            <div className="panel-title-row border-bottom">
+              <div className="title-with-dot">
+                <i className="red-dot" />
+                <strong>실시간 이상 감지</strong>
+                <span>
+                  {`${hazardConnectionLabel} · ${hazardCountLabel}`}
+                </span>
+              </div>
+
+              <Link to="/detections">
+                전체 보기 ›
+              </Link>
             </div>
-          </div>
+
+            <div className="alert-list" ref={alertListRef}>
+              {recentHazards.length > 0 ? (
+                recentHazards.map((item) => (
+                  <div
+                    className={`alert-row ${item.level}`}
+                    key={item.id}
+                  >
+                    <div
+                      className={`alert-symbol ${item.level}`}
+                    >
+                      <AlertTriangle size={18} />
+                    </div>
+
+                    <div className="alert-content">
+                      <div className="alert-heading">
+                        <StatusBadge
+                          level={item.level}
+                        >
+                          {labelMap[item.level] ||
+                            '주의'}
+                        </StatusBadge>
+
+                        <b>
+                          {item.type ||
+                            '이상 감지'}
+                        </b>
+
+                        <span>·</span>
+
+                        <strong>
+                          {item.name ||
+                            '미확인 작업자'}
+                        </strong>
+
+                        <span className="zone-text">
+                          ⌖ {item.zone || '-'}
+                        </span>
+                      </div>
+
+                      <p>
+                        {item.detailDescription ||
+                          item.rawEvent?.description ||
+                          item.statusLabel ||
+                          '실제 서버에서 수신된 위험 이벤트입니다.'}
+                      </p>
+                    </div>
+
+                    <time>
+                      {item.time || '--:--'}
+                    </time>
+
+                    <Link
+                      className="detail-btn"
+                      to={detectionTarget(item)}
+                    >
+                      <Eye size={14} />
+                      상세보기
+                    </Link>
+                  </div>
+                ))
+              ) : (
+                <div
+                  className="records-empty"
+                  style={{ padding: 34 }}
+                >
+                  {hazardLoading
+                    ? '실제 이상 감지 이벤트를 불러오는 중입니다.'
+                    : '현재 서버에 저장된 이상 감지 이벤트가 없습니다.'}
+                </div>
+              )}
+            </div>
+          </section>
+
+          <aside className="right-stack" ref={rightStackRef}>
+            {(sosList.length > 0 || sosError) && (
+              <section className="panel sos-panel dashboard-sos-list">
+                <div className="panel-title-row border-bottom">
+                  <div className="title-with-dot"><i className="red-dot"/><strong><ShieldAlert size={15}/> SOS 미처리</strong><span>{sosList.length}건</span></div>
+                </div>
+                {sosError && <p className="dashboard-sos-error">SOS 조회 실패 · {sosError}</p>}
+                {sosList.map((s) => (
+                  <div key={s.sosId ?? s.id} className="sos-row">
+                    <div className="sos-row-info">
+                      <strong>{s.requesterName || s.loginId || '작업자'}</strong>
+                      <span>{s.zoneName || '위치 확인 중'}</span>
+                      <small>{s.createdAt ? new Date(s.createdAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false }) : ''}</small>
+                    </div>
+                    <button className="sos-resolve-btn" onClick={() => handleResolve(s.sosId ?? s.id)}>처리완료</button>
+                  </div>
+                ))}
+              </section>
+            )}
+            <section className="panel zone-panel">
+              <h3>
+                현장 상태
+                {(sensorLoading ||
+                  hazardLoading) && (
+                  <small
+                    style={{
+                      marginLeft: 8,
+                      color: '#94a3b8',
+                    }}
+                  >
+                    갱신 중
+                  </small>
+                )}
+              </h3>
+
+              {zones.length > 0 ? (
+                zones.map((zone) => (
+                  <div
+                    key={zone.name}
+                    className={`zone-card ${zone.level}`}
+                  >
+                    <b>
+                      <i /> {zone.name}
+                    </b>
+
+                    <span>
+                      <em>
+                        정상 {zone.normal}
+                      </em>
+
+                      {zone.warning > 0 && (
+                        <em>
+                          주의 {zone.warning}
+                        </em>
+                      )}
+
+                      {zone.danger > 0 && (
+                        <em>
+                          위험 {zone.danger}
+                        </em>
+                      )}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                <div className="records-empty">
+                  작업자 구역 정보가 없습니다.
+                </div>
+              )}
+            </section>
+
+            <section className="panel risk-list-panel">
+              <div className="panel-title-row border-bottom">
+                <strong>주의·위험 작업자</strong>
+                <Link to="/workers">전체</Link>
+              </div>
+
+              {riskyWorkers.length > 0 ? (
+                riskyWorkers.map((worker) => (
+                  <Link
+                    to={`/workers/${encodeURIComponent(
+                      worker.id
+                    )}`}
+                    key={worker.id}
+                    className="risk-list-row"
+                  >
+                    <div className="mini-avatar">
+                      {worker.profileImage ? (
+                        <img
+                          src={worker.profileImage}
+                          alt=""
+                        />
+                      ) : (
+                        worker.name.slice(0, 1)
+                      )}
+                    </div>
+
+                    <div>
+                      <div>
+                        <strong>
+                          {worker.name}
+                        </strong>{' '}
+                        <StatusBadge
+                          level={worker.status}
+                        >
+                          {labelMap[
+                            worker.status
+                          ]}
+                        </StatusBadge>
+                      </div>
+
+                      <p>
+                        <HeartPulse size={12} />{' '}
+                        <VitalValue worker={worker} valueOnly />{' '}
+                        <small>bpm</small>{' '}
+                        <span>
+                          {worker.zone}
+                        </span>
+                      </p>
+                    </div>
+                  </Link>
+                ))
+              ) : (
+                <div className="records-empty">
+                  현재 주의·위험 작업자가 없습니다.
+                </div>
+              )}
+            </section>
+          </aside>
         </div>
       </div>
-    </div>
-  )
-}
-
-function StatCard({ icon, iconBg, label, value, unit }) {
-  return (
-    <div className={styles.statCard}>
-      <div className={styles.statIcon} style={{ background: iconBg }}>{icon}</div>
-      <div>
-        <div className={styles.statLabel}>{label}</div>
-        <div className={styles.statValue}>
-          <span className={styles.statNum}>{value}</span>
-          <span className={styles.statUnit}>{unit}</span>
-        </div>
-      </div>
-    </div>
-  )
+    </>
+  );
 }

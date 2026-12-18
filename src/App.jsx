@@ -1,84 +1,109 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import SensorApiTest from './pages/SensorApiTest'
+import './styles/safehelmet.css';
+import './styles/workerUrgentState.css';
+import './styles/detailButtonLogo70.css';
+import './styles/designPreservingPatch.css';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import Layout from './components/Layout';
+import ProtectedRoute from './components/ProtectedRoute';
+import { DetectionProvider } from './context/DetectionContext';
+import { NotificationProvider } from './context/NotificationContext';
+import { WorkerProvider } from './context/WorkerContext';
+import Dashboard from './pages/Dashboard';
+import SOSDetail from './pages/SOSDetail';
+import FallRescueDetail from './pages/FallRescueDetail';
+import Detections from './pages/Detections';
+import ExternalDetectionDetail from './pages/ExternalDetectionDetail';
+import HealthDetectionDetail from './pages/HealthDetectionDetail';
+import HealthNotificationDetail from './pages/HealthNotificationDetail';
+import HealthDemo from './pages/HealthDemo';
+import HealthApiTest from './pages/HealthApiTest';
+import FindId from './pages/FindId';
+import FindPassword from './pages/FindPassword';
+import HelmetManagement from './pages/HelmetManagement';
+import IncidentDetail from './pages/IncidentDetail';
+import SensorFallDetail from './pages/SensorFallDetail';
+import Login from './pages/Login';
+import MyPage from './pages/MyPage';
+import Notifications from './pages/Notifications';
+import Records from './pages/Records';
+import Signup from './pages/Signup';
+import WorkerDetail from './pages/WorkerDetail';
+import Workers from './pages/Workers';
 
-// Layout
-import Layout from './components/Layout'
-
-// Auth pages (사이드바 없음)
-import Login         from './pages/auth/Login'
-import FindId        from './pages/auth/FindId'
-import ResetPassword from './pages/auth/ResetPassword'
-import Register      from './pages/auth/Register'
-
-// App pages (사이드바 있음)
-import Dashboard          from './pages/Dashboard'
-import WorkerManagement   from './pages/WorkerManagement'
-import WorkerRegistration from './pages/WorkerRegistration'
-import WorkRecords        from './pages/WorkRecords'
-import HazardEvents       from './pages/HazardEvents'
-import ZoneManagement     from './pages/ZoneManagement'
-import Statistics         from './pages/Statistics'
-import SystemSettings     from './pages/SystemSettings'
-import Monitoring         from './pages/Monitoring'
-import MonitoringMap      from './pages/MonitoringMap'
-import MonitoringStatus   from './pages/MonitoringStatus'
-
-import { WorkerProvider } from './context/WorkerContext'
-import { AuthProvider }   from './context/AuthContext'
-import WorkerDetail       from './pages/WorkerDetail'
-
-import WorkerMobile from "./pages/worker/WorkerMobile";
-
-// 사이드바가 포함된 앱 페이지 래퍼
-function AppRoutes() {
-  return (
-    <Layout>
-      <Routes>
-        <Route path="/"          element={<Dashboard />} />
-        <Route path="/workers"   element={<WorkerManagement />} />
-        <Route path="/workers/new"  element={<WorkerRegistration />} />
-        <Route path="/workers/:id"  element={<WorkerDetail />} />
-        <Route path="/monitoring"        element={<Monitoring />} />
-        <Route path="/monitoring/map"    element={<MonitoringMap />} />
-        <Route path="/monitoring/status" element={<MonitoringStatus />} />
-        <Route path="/events"    element={<HazardEvents />} />
-        <Route path="/records"   element={<WorkRecords />} />
-        <Route path="/zones"     element={<ZoneManagement />} />
-        <Route path="/stats"     element={<Statistics />} />
-        <Route path="/settings"  element={<SystemSettings />} />
-        <Route path="*"          element={<Navigate to="/" replace />} />
-      </Routes>
-    </Layout>
-  )
-}
-
-function Placeholder({ title }) {
-  return (
-    <div style={{ padding: '40px', textAlign: 'center', color: '#aaa', fontSize: '18px' }}>
-      {title} 페이지 (준비 중)
-    </div>
-  )
-}
+import WorkerProtectedRoute from './components/WorkerProtectedRoute';
+import WorkerLogin from './pages/worker/WorkerLogin';
+import WorkerHome from './pages/worker/WorkerHome';
+import WorkerAttendance from './pages/worker/WorkerAttendance';
+import WorkerRecords from './pages/worker/WorkerRecords';
+import WorkerNearby from './pages/worker/WorkerNearby';
+import WorkerHealth from './pages/worker/WorkerHealth';
+import WorkerHazards from './pages/worker/WorkerHazards';
+import WorkerHazardDetail from './pages/worker/WorkerHazardDetail';
+import WorkerAlerts from './pages/worker/WorkerAlerts';
+import WorkerSOS from './pages/worker/WorkerSOS';
+import WorkerFallAlert from './pages/worker/WorkerFallAlert';
+import WorkerFallStatus from './pages/worker/WorkerFallStatus';
+import WorkerSettings from './pages/worker/WorkerSettings';
+import './styles/safehelmet.css';
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <AuthProvider>
-        <WorkerProvider>
-          <Routes>
-            {/* ── 인증 페이지 (사이드바 없음) ── */}
-            <Route path="/login"          element={<Login />} />
-            <Route path="/find-id"        element={<FindId />} />
-            <Route path="/reset-password" element={<ResetPassword />} />
-            <Route path="/register"       element={<Register />} />
+    <WorkerProvider>
+      <DetectionProvider>
+        <NotificationProvider>
+          <BrowserRouter>
+            <Routes>
+              <Route path="/login" element={<Login />} />
+              <Route path="/find-id" element={<FindId />} />
+              <Route path="/find-password" element={<FindPassword />} />
+              <Route path="/signup" element={<Signup />} />
 
-            {/* ── 근로자 모바일 웹 (사이드바 없음) ── */}
-            <Route path="/worker" element={<WorkerMobile />} />
+              <Route path="/worker/login" element={<WorkerLogin />} />
+              <Route element={<WorkerProtectedRoute />}>
+                <Route path="/worker" element={<WorkerHome />} />
+                <Route path="/worker/home" element={<WorkerHome />} />
+                <Route path="/worker/attendance" element={<WorkerAttendance />} />
+                <Route path="/worker/records" element={<WorkerRecords />} />
+                <Route path="/worker/nearby" element={<WorkerNearby />} />
+                <Route path="/worker/health" element={<WorkerHealth />} />
+                <Route path="/worker/hazards" element={<WorkerHazards />} />
+                <Route path="/worker/hazards/:eventId" element={<WorkerHazardDetail />} />
+                <Route path="/worker/alerts" element={<WorkerAlerts />} />
+                <Route path="/worker/sos" element={<WorkerSOS />} />
+                <Route path="/worker/fall-alert" element={<WorkerFallAlert />} />
+                <Route path="/worker/fall-status" element={<WorkerFallStatus />} />
+                <Route path="/worker/settings" element={<WorkerSettings />} />
+              </Route>
 
-            {/* ── 앱 페이지 (사이드바 있음) ── */}
-            <Route path="/*" element={<AppRoutes />} />
-          </Routes>
-        </WorkerProvider>
-      </AuthProvider>
-    </BrowserRouter>
-  )
+              <Route element={<ProtectedRoute />}>
+                <Route element={<Layout />}>
+                  <Route path="/" element={<Dashboard />} />
+                  <Route path="/detections" element={<Detections />} />
+                  <Route path="/detections/health/:id" element={<HealthDetectionDetail />} />
+                  <Route path="/detections/health-notification/:id" element={<HealthNotificationDetail />} />
+                  <Route path="/detections/:id" element={<ExternalDetectionDetail />} />
+                  <Route path="/incident/:id" element={<IncidentDetail />} />
+                  <Route path="/incident" element={<IncidentDetail />} />
+                  <Route path="/sensor-fall/:deviceId" element={<SensorFallDetail />} />
+                  <Route path="/workers" element={<Workers />} />
+                  <Route path="/workers/:workerId" element={<WorkerDetail />} />
+                  <Route path="/records" element={<Records />} />
+                  <Route path="/helmets" element={<HelmetManagement />} />
+                  <Route path="/notifications" element={<Notifications />} />
+                  <Route path="/sos/:sosId" element={<SOSDetail />} />
+                  <Route path="/fall-rescue/:source/:notificationId" element={<FallRescueDetail />} />
+                  <Route path="/demo/health" element={<HealthDemo />} />
+                  <Route path="/test/health-api" element={<HealthApiTest />} />
+                  <Route path="/mypage" element={<MyPage />} />
+                </Route>
+              </Route>
+
+              <Route path="/sensor-test" element={<SensorApiTest />} />
+            </Routes>
+          </BrowserRouter>
+        </NotificationProvider>
+      </DetectionProvider>
+    </WorkerProvider>
+  );
 }

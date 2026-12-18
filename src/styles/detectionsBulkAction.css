@@ -1,0 +1,24 @@
+/* Only the administrator detection list bulk action. */
+.detection-bulk-actions{display:flex;align-items:center;justify-content:flex-end;flex-shrink:0}
+.detection-bulk-resolve-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;padding:8px 13px;border-radius:10px;border:1px solid #b6cbff;background:#eff5ff;color:#1767ff;font-size:12px;font-weight:750;white-space:nowrap;cursor:pointer}
+.detection-bulk-resolve-btn:hover:not(:disabled){background:#e1edff}
+.detection-bulk-resolve-btn:disabled{cursor:not-allowed;opacity:.45}
+.detection-bulk-resolve-btn:focus-visible{outline:2px solid #1767ff;outline-offset:2px}
+.detection-bulk-progress{padding:10px 14px;margin:12px 0;border-radius:10px;background:#eef4ff;color:#28569c;font-size:12px;font-weight:650;line-height:1.5}
+@media(max-width:1150px){.detections-page .admin-date-filter-row{flex-wrap:wrap}.detections-page .detection-bulk-actions{margin-left:auto}.detections-page .records-search{margin-left:0!important}}
+
+
+/* Tint the full event row; keep the original compact status chip. */
+.detections-page .detection-table-row.danger{background:#fff7f7!important}
+.detections-page .detection-table-row.warning{background:#fffbf2!important}
+.detections-page .detection-table-row.danger:hover{background:#fff0f1!important}
+.detections-page .detection-table-row.warning:hover{background:#fff5e4!important}
+
+/* Keep the detection type icon and text consistent with the event severity. */
+.detections-page .detection-table-row.warning .detection-type, .detections-page .detection-table-row.warning .detection-type b, .detections-page .detection-table-row.warning .detection-type svg{color:#c77800!important;stroke:#c77800!important}
+.detections-page .detection-table-row.danger .detection-type, .detections-page .detection-table-row.danger .detection-type b, .detections-page .detection-table-row.danger .detection-type svg{color:#c92535!important;stroke:#c92535!important}
+
+/* Sticky table labels while scrolling the detection list. */
+.detections-page .detection-table-wrap{overflow:visible!important}
+.detections-page .detection-table-head{position:sticky;top:0;z-index:8;background:#fff;box-shadow:0 1px 0 #e5eaf0}
+.detections-page .process-chip.unknown{background:#f3f5f8;color:#65748b;border:1px solid #e0e5ec}

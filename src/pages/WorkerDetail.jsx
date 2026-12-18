@@ -1,298 +1,1204 @@
-import { useState, useEffect } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
-import { useWorkers } from '../context/WorkerContext'
-import { getHelmetStatus } from '../api/monitoring'
-import Spinner from '../components/Spinner'
-import styles from './WorkerDetail.module.css'
+import VitalValue from '../components/VitalValue';
+import '../styles/workerDetailLayoutRefine.css';
+import { statusWithOpenIncidents } from '../utils/workerIncidentStatus';
+import {
+  Activity,
+  ArrowDownRight,
+  Camera,
+  ChevronLeft,
+  Cpu,
+  HardHat,
+  Heart,
+  MapPin,
+  Package,
+  Phone,
+  RefreshCw,
+  Save,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  Link,
+  useNavigate,
+  useParams,
+} from 'react-router-dom';
+import ActionToast from '../components/ActionToast';
+import DeleteWorkerModal from '../components/DeleteWorkerModal';
+import StatusBadge from '../components/StatusBadge';
+import TopHeader from '../components/TopHeader';
+import { useWorkers } from '../context/WorkerContext';
+import { useDetections } from '../context/DetectionContext';
+import {
+  deleteWorkerApi,
+  getWorker,
+  updateWorkerApi,
+} from '../api/workers';
+import {
+  getWorkerStatus,
+} from '../api/workerStatus';
+import {
+  postureLabel,
+  postureTone,
+} from '../utils/workerRealtime';
+import {
+  getSavedWorkerProfileImage,
+  optimizeProfileImageFile,
+  saveWorkerProfileImage,
+} from '../utils/workerProfileImageStorage';
+import '../styles/workerProfileImageSave.css';
+import '../styles/workerPersonalHeatRisk.css';
 
-const STATUS_COLOR = {
-  '작업중':  { bg: '#e8f5e9', color: '#2e7d32' },
-  '휴식중':  { bg: '#fff3e0', color: '#e65100' },
-  '작업대기': { bg: '#eeeeee', color: '#555'    },
-  '비활성':  { bg: '#f3f4f6', color: '#999'    },
+const labels = {
+  pending: '데이터 대기',
+  normal: '정상',
+  warning: '주의',
+  danger: '위험',
+};
+
+function isAbnormal(value) {
+  return (
+    Boolean(value) &&
+    String(value).toUpperCase() !==
+      'NORMAL'
+  );
 }
 
-const BLOOD_TYPES = ['A', 'B', 'O', 'AB']
-const GENDERS     = ['남성', '여성']
-const STATUSES    = ['작업중', '휴식중', '작업대기', '비활성']
+function statusPatchFromSensor(
+  worker,
+  sensor
+) {
+  if (!sensor) return {};
 
-// 백엔드 센서 상태 → 화면 상태 매핑
-const STATE_TO_STATUS = {
-  NORMAL:  'normal',
-  FALLING: 'caution',
-  FALLEN:  'emergency',
-}
-const HELMET_STATUS_LABEL = {
-  emergency: '긴급',
-  caution:   '주의',
-  normal:    '정상',
-}
-const HELMET_STATUS_COLOR = {
-  emergency: '#e53935',
-  caution:   '#ff9800',
-  normal:    '#43a047',
+  const fallAbnormal =
+    isAbnormal(
+      sensor?.fallState
+    );
+
+  const healthAbnormal =
+    isAbnormal(
+      sensor?.healthState
+    );
+
+  const posture =
+    String(
+      sensor?.posture || ''
+    ).toUpperCase();
+
+  const postureAbnormal =
+    sensor?.postureAbnormal ===
+      true ||
+    String(
+      sensor?.postureAbnormal
+    ).toLowerCase() ===
+      'true';
+
+  let status = 'normal';
+  let issue =
+    '정상 작업 중';
+
+  if (fallAbnormal) {
+    status = 'danger';
+    issue = '추락 감지됨';
+  } else if (
+    postureAbnormal &&
+    posture === 'COLLAPSE'
+  ) {
+    status = 'danger';
+    issue = '쓰러짐 감지';
+  } else if (
+    healthAbnormal
+  ) {
+    status = 'warning';
+    issue = `건강 이상 · ${
+      sensor.healthState
+    }`;
+  } else if (
+    postureAbnormal
+  ) {
+    status = 'warning';
+    issue =
+      posture === 'STUMBLE'
+        ? '휘청거림 감지'
+        : '자세 이상 감지';
+  }
+
+  const heartRate =
+    sensor?.heartRate ===
+      null
+      ? null
+      : Number(
+          sensor?.heartRate
+        );
+
+  return {
+    deviceId:
+      sensor?.deviceId ||
+      worker.deviceId,
+    status,
+    issue,
+    heartRate: Number.isFinite(heartRate) && heartRate > 0 ? heartRate : null,
+    spo2:
+      sensor?.spo2 === null
+        ? null
+        : sensor?.spo2 ??
+          null,
+    fallState:
+      sensor?.fallState ??
+      worker.fallState,
+    healthState:
+      sensor?.healthState ??
+      worker.healthState,
+    fallConfidence:
+      sensor?.fallConfidence ??
+      worker.fallConfidence,
+    posture:
+      sensor?.posture ??
+      worker.posture,
+    postureAbnormal:
+      sensor?.postureAbnormal ??
+      worker.postureAbnormal ??
+      false,
+    recordedAt:
+      sensor?.recordedAt ??
+      worker.recordedAt,
+    ax:
+      sensor?.ax ??
+      worker.ax,
+    ay:
+      sensor?.ay ??
+      worker.ay,
+    az:
+      sensor?.az ??
+      worker.az,
+    gx:
+      sensor?.gx ??
+      worker.gx,
+    gy:
+      sensor?.gy ??
+      worker.gy,
+    gz:
+      sensor?.gz ??
+      worker.gz,
+    sensorConnected: true,
+    serverDataConnected: true,
+  };
 }
 
-function formatTime(isoString) {
-  return new Date(isoString).toLocaleTimeString('ko-KR', { hour12: false })
+function readBlock(
+  worker,
+  names
+) {
+  for (const name of names) {
+    if (
+      worker?.[name] !==
+        undefined &&
+      worker?.[name] !== null
+    ) {
+      return worker[name];
+    }
+  }
+
+  return null;
+}
+
+function blockText(
+  block,
+  fallback
+) {
+  if (
+    typeof block === 'string'
+  ) {
+    return block;
+  }
+
+  return (
+    block?.message ??
+    block?.summary ??
+    block?.description ??
+    block?.label ??
+    block?.state ??
+    fallback
+  );
+}
+
+function blockLevel(
+  block,
+  fallback = 'normal'
+) {
+  const value =
+    String(
+      block?.severity ??
+        block?.status ??
+        block?.level ??
+        ''
+    ).toUpperCase();
+
+  if (
+    value.includes('DANGER') ||
+    value.includes('CRITICAL') ||
+    value.includes('HIGH')
+  ) {
+    return 'danger';
+  }
+
+  if (
+    value.includes('CAUTION') ||
+    value.includes('WARNING') ||
+    value.includes('MEDIUM')
+  ) {
+    return 'warning';
+  }
+
+  return fallback;
+}
+
+function personalHeatRiskLabel(worker) {
+  const level = String(
+    worker?.heatRiskLevel || ''
+  ).toUpperCase();
+
+  if (level === 'DANGER') return '위험';
+  if (level === 'CAUTION') return '주의';
+  if (level === 'NORMAL') return '정상';
+
+  if (worker?.heatRiskAbnormal) return '주의';
+
+  return '데이터 대기';
+}
+
+function StatusCard({
+  type,
+  level,
+  title,
+  value,
+  worker,
+}) {
+  const icons = {
+    external: Package,
+    health: Heart,
+    fall: ArrowDownRight,
+  };
+
+  const healthMeasured = [worker.heartRate, worker.spo2, worker.hrv].some(value => Number(value) > 0);
+  if (type === 'health' && !healthMeasured) level = 'pending';
+
+  const Icon =
+    icons[type];
+
+  const movementTone =
+    postureTone(worker);
+  const receivedAt = worker?.recordedAt ? new Date(worker.recordedAt).getTime() : NaN;
+  const recentSensor = worker?.sensorConnected === true && Number.isFinite(receivedAt) && Date.now() - receivedAt >= -30000 && Date.now() - receivedAt < 30000;
+
+  return (
+    <section
+      className={`worker-status-card ${level}`}
+    >
+      <div className="worker-status-title">
+        <span
+          className={`status-card-icon ${level}`}
+        >
+          <Icon size={18} />
+        </span>
+
+        <strong>
+          {title}
+        </strong>
+      </div>
+
+      <StatusBadge
+        level={level}
+      >
+        {labels[level]}
+      </StatusBadge>
+
+      {type ===
+      'health' ? (
+        <>
+          <strong
+            className={`status-card-value ${level}`}
+          >
+            <VitalValue worker={worker} unit="bpm" />
+          </strong>
+
+          <div className="detail-fatigue">
+            <div
+              className={`fatigue-bar level-${
+                (healthMeasured && worker.fatigue) ||
+                0
+              }`}
+            >
+              <i />
+              <i />
+              <i />
+            </div>
+
+            <b>
+              {healthMeasured && typeof worker.fatigueAbnormal === 'boolean' && worker.recordedAt ? (worker.fatigueAbnormal ? '이상 감지' : '정상') : '측정 대기'}
+            </b>
+          </div>
+
+          <div className="detail-personal-heat-risk">
+            <span>개인 온열질환 위험도</span>
+            <b>
+              {healthMeasured && worker.heatRiskDataConnected ? personalHeatRiskLabel(worker) : '측정 대기'}
+            </b>
+          </div>
+
+          {Number(worker.hrv) > 0 && (
+            <div className="detail-personal-heat-risk">
+              <span>HRV</span>
+              <b>
+                {Number(worker.hrv).toFixed(1)}
+              </b>
+            </div>
+          )}
+        </>
+      ) : type ===
+        'fall' ? (
+        <>
+          <strong
+            className={`status-card-value ${level}`}
+          >
+            {value}
+          </strong>
+
+          <div
+            className={`detail-posture-state ${movementTone}`}
+          >
+            <Activity
+              size={14}
+            />
+            <span>
+              움직임
+            </span>
+            <b>
+              {recentSensor
+                ? postureLabel(
+                    worker.posture
+                  )
+                : '데이터 대기'}
+            </b>
+          </div>
+        </>
+      ) : (
+        <strong
+          className={`status-card-value ${level}`}
+        >
+          {value}
+        </strong>
+      )}
+    </section>
+  );
 }
 
 export default function WorkerDetail() {
-  const { id }     = useParams()
-  const navigate   = useNavigate()
-  const { workers, updateWorker } = useWorkers()
+  const { detections } = useDetections();
+  const { workerId } =
+    useParams();
 
-  const worker = workers.find((w) => String(w.id) === String(id))
+  const navigate =
+    useNavigate();
 
-  const [editing, setEditing] = useState(false)
-  const [form, setForm]       = useState(null)
-  const [saving, setSaving]   = useState(false)
+  const {
+    workers: liveWorkers,
+    updateWorker:
+      updateLocalWorker,
+    deleteWorker:
+      deleteLocalWorker,
+  } = useWorkers();
 
-  // 실제 백엔드(/api/workers/{deviceId})에서 받아온 헬멧 실시간 상태
-  const [helmetLive, setHelmetLive] = useState(null)
+  const decodedId =
+    decodeURIComponent(
+      workerId
+    );
+
+  const liveWorker =
+    liveWorkers.find(
+      (item) =>
+        String(item.id) ===
+          String(
+            decodedId
+          ) ||
+        String(
+          item.workerId ||
+            ''
+        ) ===
+          String(
+            decodedId
+          )
+    );
+
+  const [
+    serverWorker,
+    setServerWorker,
+  ] = useState(null);
+
+  const [loading, setLoading] =
+    useState(true);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  const [error, setError] =
+    useState('');
+
+  const [
+    deleteOpen,
+    setDeleteOpen,
+  ] = useState(false);
+
+  const [
+    imageError,
+    setImageError,
+  ] = useState('');
+
+  const [
+    pendingProfileImage,
+    setPendingProfileImage,
+  ] = useState('');
+
+  const [
+    imageDirty,
+    setImageDirty,
+  ] = useState(false);
+
+  const [toast, setToast] =
+    useState('');
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState('');
+  const [savingName, setSavingName] = useState(false);
+
+  const imageInput =
+    useRef(null);
+
+  const savedProfileImage =
+    useMemo(
+      () =>
+        getSavedWorkerProfileImage({
+          ...(liveWorker || {}),
+          ...(serverWorker || {}),
+          id:
+            serverWorker?.id ||
+            liveWorker?.id ||
+            decodedId,
+        }),
+      [
+        decodedId,
+        liveWorker,
+        serverWorker,
+      ]
+    );
+
+  const worker =
+    useMemo(
+      () => statusWithOpenIncidents({
+        ...(serverWorker || {}),
+        ...(liveWorker || {}),
+        profileImage:
+          pendingProfileImage ||
+          savedProfileImage ||
+          liveWorker?.profileImage ||
+          serverWorker?.profileImage ||
+          '',
+      }, detections),
+      [
+        liveWorker,
+        serverWorker,
+        pendingProfileImage,
+        savedProfileImage,
+        detections,
+      ]
+    );
+
+  const loadDetail =
+    useCallback(async () => {
+      setLoading(true);
+      setError('');
+
+      try {
+        const detail =
+          await getWorker(
+            decodedId
+          );
+
+        let merged =
+          detail;
+
+        if (
+          detail?.deviceId
+        ) {
+          try {
+            const sensor =
+              await getWorkerStatus(
+                detail.deviceId
+              );
+
+            merged = {
+              ...detail,
+              ...statusPatchFromSensor(
+                detail,
+                sensor
+              ),
+            };
+          } catch (
+            sensorError
+          ) {
+            console.warn(
+              '작업자 센서 상세 조회 실패:',
+              sensorError
+            );
+          }
+        }
+
+        setServerWorker(
+          merged
+        );
+
+        return merged;
+      } catch (err) {
+        console.error(
+          '작업자 상세 API 조회 실패:',
+          err
+        );
+
+        setError(
+          err?.message ||
+            '작업자 상세 정보를 불러오지 못했습니다.'
+        );
+
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    }, [decodedId]);
 
   useEffect(() => {
-    if (!worker) return
-    let cancelled = false
+    loadDetail().catch(() => {});
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [loadDetail]);
 
-    async function fetchLive() {
-      try {
-        const data = await getHelmetStatus(worker.helmetId)
-        if (!cancelled) setHelmetLive(data)
-      } catch {
-        if (!cancelled) setHelmetLive(null)
-      }
-    }
-
-    fetchLive()
-    const interval = setInterval(fetchLive, 5000)
-    return () => { cancelled = true; clearInterval(interval) }
-  }, [worker?.helmetId])
-
-  if (!worker) {
+  if (
+    loading &&
+    !serverWorker &&
+    !liveWorker
+  ) {
     return (
-      <div className={styles.notFound}>
-        <span className={styles.notFoundIcon}>🔍</span>
-        <p>작업자를 찾을 수 없습니다.</p>
-        <button className={styles.backBtn} onClick={() => navigate('/workers')}>목록으로 돌아가기</button>
-      </div>
-    )
-  }
+      <>
+        <TopHeader
+          title="작업자 상태"
+          subtitle="전체 작업자 현황"
+        />
 
-  function startEdit() {
-    setForm({ ...worker })
-    setEditing(true)
-  }
-
-  function cancelEdit() {
-    setForm(null)
-    setEditing(false)
-  }
-
-  function handleChange(field, value) {
-    setForm((prev) => ({ ...prev, [field]: value }))
-  }
-
-  async function handleSave() {
-    setSaving(true)
-    // TODO: 실제 API 호출로 교체 → PUT /users/:id
-    await new Promise((r) => setTimeout(r, 500)) // mock 딜레이
-    updateWorker(worker.id, form)
-    setSaving(false)
-    setEditing(false)
-    setForm(null)
-  }
-
-  const data = editing ? form : worker
-  const st   = STATUS_COLOR[data.status] ?? { bg: '#eee', color: '#888' }
-
-  const helmetStatus    = helmetLive ? (STATE_TO_STATUS[helmetLive.state] ?? null) : null
-  const helmetUpdatedAt = helmetLive ? formatTime(helmetLive.recordedAt) : '-'
-
-  return (
-    <div className={styles.page}>
-      {/* 브레드크럼 */}
-      <div className={styles.breadcrumb}>
-        <span className={styles.breadLink} onClick={() => navigate('/workers')}>작업자 관리</span>
-        <span className={styles.breadSep}>›</span>
-        <span className={styles.breadCurrent}>작업자 상세</span>
-      </div>
-
-      {/* 상단 액션 */}
-      <div className={styles.topBar}>
-        <h1 className={styles.title}>작업자 상세 정보</h1>
-        <div className={styles.actions}>
-          {editing ? (
-            <>
-              <button className={styles.cancelBtn} onClick={cancelEdit} disabled={saving}>취소</button>
-              <button className={styles.saveBtn} onClick={handleSave} disabled={saving}>
-                {saving ? <Spinner size="sm" /> : '저장'}
-              </button>
-            </>
-          ) : (
-            <>
-              <button className={styles.editBtn} onClick={startEdit}>✏️ 수정</button>
-              <button className={styles.backBtn2} onClick={() => navigate('/workers')}>← 목록</button>
-            </>
-          )}
+        <div className="page-body">
+          <div className="panel worker-not-found">
+            작업자 상세 정보를
+            불러오는 중입니다.
+          </div>
         </div>
-      </div>
+      </>
+    );
+  }
 
-      <div className={styles.body}>
-        {/* 왼쪽: 프로필 카드 */}
-        <div className={styles.profileCard}>
-          <div className={styles.avatarCircle}>
-            {data.avatar
-              ? <img src={data.avatar} alt="avatar" className={styles.avatarImg} />
-              : <span className={styles.avatarLetter}>{data.name[0]}</span>
+  if (
+    !worker?.id &&
+    error
+  ) {
+    return (
+      <>
+        <TopHeader
+          title="작업자 상태"
+          subtitle="전체 작업자 현황"
+        />
+
+        <div className="page-body">
+          <div className="panel worker-not-found">
+            {error}
+
+            <Link to="/workers">
+              작업자 목록으로
+            </Link>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const externalBlock =
+    readBlock(worker, [
+      'external',
+      'externalFactor',
+      'externalStatus',
+      'externalBlock',
+    ]);
+
+  const healthBlock =
+    readBlock(worker, [
+      'health',
+      'healthStatus',
+      'healthBlock',
+    ]);
+
+  const fallBlock =
+    readBlock(worker, [
+      'fall',
+      'fallStatus',
+      'fallBlock',
+    ]);
+
+  const movementTone =
+    postureTone(worker);
+
+  const fallDetected =
+    worker.status ===
+      'danger' &&
+    String(
+      worker.issue || ''
+    ).includes('추락');
+
+  const externalLevel =
+    blockLevel(
+      externalBlock,
+      'normal'
+    );
+
+  const healthLevel = blockLevel(healthBlock, worker.sensorConnected ? (worker.status === 'warning' ? 'warning' : 'normal') : 'normal');
+  const receivedMs = worker.recordedAt ? new Date(worker.recordedAt).getTime() : NaN;
+  const ageSeconds = Number.isFinite(receivedMs) ? Math.max(0, Math.floor((nowMs - receivedMs) / 1000)) : null;
+  const recentSensor = worker.sensorConnected === true && ageSeconds !== null && ageSeconds <= 30;
+  const validHeartRate = Number(worker.heartRate) > 0;
+  const validSpo2 = Number(worker.spo2) > 0;
+  const validHrv = Number(worker.hrv) > 0;
+
+  const fallLevel =
+    blockLevel(
+      fallBlock,
+      fallDetected
+        ? 'danger'
+        : movementTone ===
+            'danger'
+          ? 'danger'
+          : movementTone ===
+              'warning'
+            ? 'warning'
+            : 'normal'
+    );
+
+  const changeImage =
+    async (event) => {
+      const file =
+        event.target.files?.[0];
+
+      if (!file) return;
+
+      if (
+        !file.type.startsWith(
+          'image/'
+        )
+      ) {
+        setImageError(
+          '이미지 파일만 선택해 주세요.'
+        );
+        return;
+      }
+
+      if (
+        file.size >
+        8 * 1024 * 1024
+      ) {
+        setImageError(
+          '8MB 이하 이미지를 선택해 주세요.'
+        );
+        return;
+      }
+
+      try {
+        const profileImage =
+          await optimizeProfileImageFile(
+            file
+          );
+
+        setPendingProfileImage(
+          profileImage
+        );
+        setImageDirty(true);
+        setImageError('');
+      } catch (err) {
+        console.error(
+          '프로필 이미지 처리 실패:',
+          err
+        );
+        setImageError(
+          '이미지를 처리하지 못했습니다. 다른 이미지를 선택해 주세요.'
+        );
+      } finally {
+        event.target.value = '';
+      }
+    };
+
+  const saveProfileImage =
+    () => {
+      if (
+        !imageDirty ||
+        !pendingProfileImage
+      ) {
+        return;
+      }
+
+      try {
+        saveWorkerProfileImage(
+          worker,
+          pendingProfileImage
+        );
+
+        if (liveWorker?.id) {
+          updateLocalWorker(
+            liveWorker.id,
+            {
+              profileImage:
+                pendingProfileImage,
             }
-          </div>
+          );
+        }
 
-          <div className={styles.profileName}>{data.name}</div>
-          <span className={styles.statusBadge} style={{ background: st.bg, color: st.color }}>
-            {data.status}
-          </span>
+        setServerWorker(
+          (prev) => ({
+            ...(prev || {}),
+            profileImage:
+              pendingProfileImage,
+          })
+        );
 
-          <div className={styles.profileMeta}>
-            <div className={styles.metaRow}><span className={styles.metaKey}>사번</span><span>{data.employeeId}</span></div>
-            <div className={styles.metaRow}><span className={styles.metaKey}>팀</span><span>{data.team}</span></div>
-            <div className={styles.metaRow}><span className={styles.metaKey}>직책</span><span>{data.position || '-'}</span></div>
-            <div className={styles.metaRow}><span className={styles.metaKey}>입사일</span><span>{data.joinDate || '-'}</span></div>
-            <div className={styles.metaRow}><span className={styles.metaKey}>최근 작업</span><span className={styles.metaSmall}>{data.lastWork || '-'}</span></div>
-          </div>
-        </div>
+        setImageDirty(false);
+        setImageError('');
+        setToast(
+          '프로필 사진이 저장되었습니다.'
+        );
+      } catch (err) {
+        console.error(
+          '프로필 이미지 저장 실패:',
+          err
+        );
 
-        {/* 오른쪽: 상세 정보 */}
-        <div className={styles.detailPanel}>
-          {/* 기본 정보 */}
-          <section className={styles.section}>
-            <h2 className={styles.sectionTitle}>기본 정보</h2>
-            <div className={styles.grid}>
-              <Field label="이름">
-                {editing
-                  ? <input className={styles.input} value={form.name} onChange={(e) => handleChange('name', e.target.value)} />
-                  : <span>{data.name}</span>
-                }
-              </Field>
-              <Field label="상태">
-                {editing
-                  ? <select className={styles.select} value={form.status} onChange={(e) => handleChange('status', e.target.value)}>
-                      {STATUSES.map((s) => <option key={s}>{s}</option>)}
-                    </select>
-                  : <span>{data.status}</span>
-                }
-              </Field>
-              <Field label="연락처">
-                {editing
-                  ? <input className={styles.input} value={form.phone} onChange={(e) => handleChange('phone', e.target.value)} />
-                  : <span>{data.phone}</span>
-                }
-              </Field>
-              <Field label="이메일">
-                {editing
-                  ? <input className={styles.input} value={form.email || ''} onChange={(e) => handleChange('email', e.target.value)} />
-                  : <span>{data.email || '-'}</span>
-                }
-              </Field>
-              <Field label="안전모 ID">
-                {editing
-                  ? <input className={styles.input} value={form.helmetId} onChange={(e) => handleChange('helmetId', e.target.value)} />
-                  : <span>{data.helmetId}</span>
-                }
-              </Field>
-              <Field label="안전모 상태">
-                {helmetStatus
-                  ? (
-                    <span
-                      className={styles.statusBadge}
-                      style={{
-                        background: (HELMET_STATUS_COLOR[helmetStatus] ?? '#ccc') + '22',
-                        color: HELMET_STATUS_COLOR[helmetStatus] ?? '#666',
-                      }}
-                    >
-                      {HELMET_STATUS_LABEL[helmetStatus] ?? '-'}
-                    </span>
-                  )
-                  : '-'
-                }
-              </Field>
-              <Field label="상태 업데이트">
-                <span>{helmetUpdatedAt}</span>
-              </Field>
-              <Field label="팀">
-                {editing
-                  ? <input className={styles.input} value={form.team} onChange={(e) => handleChange('team', e.target.value)} />
-                  : <span>{data.team}</span>
-                }
-              </Field>
-              <Field label="직책">
-                {editing
-                  ? <input className={styles.input} value={form.position || ''} onChange={(e) => handleChange('position', e.target.value)} />
-                  : <span>{data.position || '-'}</span>
-                }
-              </Field>
-              <Field label="입사일">
-                {editing
-                  ? <input className={styles.input} type="date" value={form.joinDate || ''} onChange={(e) => handleChange('joinDate', e.target.value)} />
-                  : <span>{data.joinDate || '-'}</span>
-                }
-              </Field>
-            </div>
-          </section>
+        setImageError(
+          err?.message ||
+            '프로필 사진 저장에 실패했습니다.'
+        );
+      }
+    };
 
-          {/* 개인 정보 */}
-          <section className={styles.section}>
-            <h2 className={styles.sectionTitle}>개인 정보</h2>
-            <div className={styles.grid}>
-              <Field label="생년월일">
-                {editing
-                  ? <input className={styles.input} value={form.birthDate || ''} onChange={(e) => handleChange('birthDate', e.target.value)} />
-                  : <span>{data.birthDate || '-'}</span>
-                }
-              </Field>
-              <Field label="성별">
-                {editing
-                  ? <select className={styles.select} value={form.gender || ''} onChange={(e) => handleChange('gender', e.target.value)}>
-                      <option value="">선택</option>
-                      {GENDERS.map((g) => <option key={g}>{g}</option>)}
-                    </select>
-                  : <span>{data.gender || '-'}</span>
-                }
-              </Field>
-              <Field label="혈액형">
-                {editing
-                  ? <select className={styles.select} value={form.bloodType || ''} onChange={(e) => handleChange('bloodType', e.target.value)}>
-                      <option value="">선택</option>
-                      {BLOOD_TYPES.map((b) => <option key={b}>{b}</option>)}
-                    </select>
-                  : <span>{data.bloodType || '-'}</span>
-                }
-              </Field>
-              <Field label="비상연락망">
-                {editing
-                  ? <input className={styles.input} value={form.emergencyContact || ''} onChange={(e) => handleChange('emergencyContact', e.target.value)} />
-                  : <span>{data.emergencyContact || '-'}</span>
-                }
-              </Field>
-              <Field label="주소" colSpan>
-                {editing
-                  ? <input className={styles.input} value={form.address || ''} onChange={(e) => handleChange('address', e.target.value)} />
-                  : <span>{data.address || '-'}</span>
-                }
-              </Field>
-            </div>
-          </section>
-        </div>
-      </div>
-    </div>
-  )
-}
+  const saveWorkerName = async () => {
+    const name = nameDraft.trim();
+    if (!name) { setToast('이름을 입력해주세요.'); return; }
+    if (savingName) return;
+    setSavingName(true);
+    try {
+      const updated = await updateWorkerApi(decodedId, {
+        name,
+        zoneName: worker.zoneName || worker.zone || '',
+        detailLocation: worker.detailLocation || '',
+      });
+      updateLocalWorker(decodedId, { name: updated?.name || name });
+      setServerWorker(previous => ({ ...(previous || {}), name: updated?.name || name }));
+      setEditingName(false);
+      setToast('서버 작업자 이름이 변경되었습니다.');
+    } catch (error) {
+      setToast(`이름 변경 실패: ${error?.message || '서버 요청을 확인해주세요.'}`);
+    } finally {
+      setSavingName(false);
+    }
+  };
 
-function Field({ label, children, colSpan }) {
+  const handleDelete =
+    async () => {
+      try {
+        await deleteWorkerApi(
+          decodedId
+        );
+
+        if (
+          liveWorker?.id
+        ) {
+          deleteLocalWorker(
+            liveWorker.id
+          );
+        }
+
+        setDeleteOpen(false);
+
+        navigate(
+          '/workers'
+        );
+      } catch (err) {
+        setDeleteOpen(false);
+
+        setToast(
+          err?.message ||
+            '작업자 삭제에 실패했습니다.'
+        );
+      }
+    };
+
   return (
-    <div className={colSpan ? styles.fieldFull : styles.field}>
-      <span className={styles.fieldLabel}>{label}</span>
-      <div className={styles.fieldValue}>{children}</div>
-    </div>
-  )
+    <>
+      <TopHeader
+        title="작업자 상태"
+        subtitle="전체 작업자 현황"
+        onRefresh={
+          loadDetail
+        }
+      />
+
+      <div className="page-body worker-detail-page">
+        <div className="worker-detail-actions">
+          <Link
+            className="detail-back"
+            to="/workers"
+          >
+            <ChevronLeft
+              size={16}
+            />
+            작업자 목록
+          </Link>
+
+          <div className="worker-detail-action-buttons">
+            <button
+              className="reconnect-worker-helmet-btn"
+              onClick={
+                loadDetail
+              }
+            >
+              <RefreshCw
+                size={14}
+              />
+              최신 상태
+            </button>
+
+            <button
+              className="delete-worker-btn"
+              onClick={() =>
+                setDeleteOpen(
+                  true
+                )
+              }
+            >
+              <Trash2
+                size={14}
+              />
+              작업자 삭제
+            </button>
+          </div>
+        </div>
+
+        <div className="worker-filter-banner" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
+          <strong style={{ color: recentSensor ? '#13865a' : '#c26c14' }}>{recentSensor ? '● 실시간 수신 중' : ageSeconds == null ? '● 센서 데이터 없음' : '● 수신 지연'}</strong>
+          <span>자동 조회 5초 간격 · 상태 시계 1초 간격</span>
+          <span>마지막 수신 {worker.recordedAt ? new Date(worker.recordedAt).toLocaleString('ko-KR') : '기록 없음'}{ageSeconds != null ? ` (${ageSeconds}초 전)` : ''}</span>
+        </div>
+        {error && (
+          <div className="worker-filter-banner danger">
+            {error}
+          </div>
+        )}
+
+        <section className="panel worker-profile-panel">
+          <div
+            className={`detail-profile-avatar ${
+              worker.status ||
+              'normal'
+            }`}
+            onClick={() =>
+              imageInput.current?.click()
+            }
+            title="프로필 사진 변경"
+          >
+            {worker.profileImage ? (
+              <img
+                src={
+                  worker.profileImage
+                }
+                alt={`${worker.name} 프로필`}
+              />
+            ) : (
+              <span>
+                {String(
+                  worker.name ||
+                    '작'
+                ).slice(
+                  0,
+                  1
+                )}
+              </span>
+            )}
+
+            <span className="detail-avatar-dot" />
+            <span className="photo-edit-badge">
+              <Camera
+                size={12}
+              />
+            </span>
+          </div>
+
+          <input
+            ref={imageInput}
+            className="hidden-file-input"
+            type="file"
+            accept="image/*"
+            onChange={
+              changeImage
+            }
+          />
+
+          <div className="worker-profile-copy">
+            <div className="profile-name-row">
+              {editingName ? (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', maxWidth: '100%' }}>
+                  <input
+                    value={nameDraft}
+                    onChange={e => setNameDraft(e.target.value)}
+                    maxLength={50}
+                    aria-label="작업자 이름"
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); saveWorkerName(); } if (e.key === 'Escape') setEditingName(false); }}
+                    style={{ width: 170, maxWidth: '100%', height: 32, minHeight: 32, boxSizing: 'border-box', border: '1px solid #b6c5df', borderRadius: 8, padding: '0 9px', fontSize: 12, lineHeight: 'normal' }}
+                  />
+                  <button type="button" disabled={savingName || !nameDraft.trim()} onClick={saveWorkerName} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box', height: 32, minHeight: 32, padding: '0 10px', borderRadius: 8, border: '1px solid #1767ff', background: '#1767ff', color: '#fff', fontSize: 12, fontWeight: 700, lineHeight: 1, cursor: 'pointer' }}>{savingName ? '저장 중' : '저장'}</button>
+                  <button type="button" disabled={savingName} onClick={() => setEditingName(false)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box', height: 32, minHeight: 32, padding: '0 10px', borderRadius: 8, border: '1px solid #dce3ee', background: '#fff', color: '#475569', fontSize: 12, fontWeight: 700, lineHeight: 1, cursor: 'pointer' }}>취소</button>
+                </div>
+              ) : (
+                <div className="worker-detail-name-group">
+                  <h2>{worker.name}</h2>
+                  <button type="button" className="worker-detail-name-edit" onClick={() => { setNameDraft(worker.name || ''); setEditingName(true); }}>이름 변경</button>
+                </div>
+              )}
+
+              <StatusBadge
+                level={
+                  worker.status ||
+                  'normal'
+                }
+              >
+                {
+                  labels[
+                    worker.status
+                  ] || '정상'
+                }
+              </StatusBadge>
+            </div>
+
+            <div className="worker-meta-row">
+              <span>
+                <Cpu
+                  size={13}
+                />
+                사번{' '}
+                {worker.employeeNumber ||
+                  worker.workerCode ||
+                  '-'}
+              </span>
+
+              <span>
+                <MapPin
+                  size={13}
+                />
+                {worker.zone ||
+                  worker.zoneName ||
+                  '위치 미확인'}
+              </span>
+
+              <span>
+                <HardHat
+                  size={13}
+                />
+                {worker.helmetId ||
+                  '-'}
+              </span>
+
+              <span>
+                <Phone
+                  size={13}
+                />
+                {worker.phone ||
+                  '연락처 미등록'}
+              </span>
+
+              <span
+                className={
+                  recentSensor
+                    ? 'sensor-ok'
+                    : 'sensor-waiting'
+                }
+              >
+                <Wifi
+                  size={13}
+                />
+                {recentSensor
+                  ? '최근 자세·동작 데이터 수신됨'
+                  : '서버 센서 데이터 대기'}
+              </span>
+
+              {worker.deviceId && (
+                <span>
+                  <Cpu
+                    size={13}
+                  />
+                  {
+                    worker.deviceId
+                  }
+                </span>
+              )}
+
+              {validSpo2 && (
+                  <span>
+                    SpO₂{' '}
+                    {worker.spo2}
+                  </span>
+                )}
+            </div>
+
+            <div className="profile-photo-action-row">
+              <button
+                className="change-photo-text"
+                type="button"
+                onClick={() =>
+                  imageInput.current?.click()
+                }
+              >
+                <Camera
+                  size={12}
+                />
+                프로필 사진 변경
+              </button>
+
+              <button
+                className="save-profile-photo-btn"
+                type="button"
+                onClick={
+                  saveProfileImage
+                }
+                disabled={
+                  !imageDirty
+                }
+              >
+                <Save
+                  size={13}
+                />
+                저장
+              </button>
+
+              {imageDirty && (
+                <small className="profile-image-unsaved">
+                  저장 전
+                </small>
+              )}
+            </div>
+
+            {imageError && (
+              <small className="profile-image-error">
+                {imageError}
+              </small>
+            )}
+          </div>
+        </section>
+
+        <div className="worker-status-grid">
+          <StatusCard
+            type="external"
+            title="외부요인"
+            level={
+              externalLevel
+            }
+            value={blockText(
+              externalBlock,
+              externalLevel ===
+                'normal'
+                ? '위험 요소 없음'
+                : worker.issue
+            )}
+            worker={worker}
+          />
+
+          <StatusCard
+            type="health"
+            title="건강"
+            level={
+              healthLevel
+            }
+            value={blockText(
+              healthBlock,
+              ''
+            )}
+            worker={worker}
+          />
+
+          <StatusCard
+            type="fall"
+            title="추락"
+            level={
+              fallLevel
+            }
+            value={blockText(
+              fallBlock,
+              fallDetected
+                ? '추락 감지됨'
+                : worker.postureAbnormal
+                  ? '자세 이상 감지'
+                  : recentSensor && worker.fallState === 'NORMAL'
+                  ? '감지 없음'
+                  : '데이터 대기'
+            )}
+            worker={worker}
+          />
+        </div>
+
+        <section className="panel" style={{ marginTop: 20, padding: 24 }} aria-label="최근 센서 데이터">
+          <h3 style={{ margin: '0 0 12px' }}>최근 저장된 센서 데이터</h3>
+          <p style={{ margin: '0 0 16px', color: '#64748b', fontSize: 13 }}>
+            마지막 수신: {worker.recordedAt ? new Date(worker.recordedAt).toLocaleString('ko-KR') : '기록 없음'}{ageSeconds != null ? ` · ${ageSeconds}초 전` : ''} · {recentSensor ? '최근 30초 이내' : '수신 지연 또는 데이터 없음'}
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(155px, 1fr))', gap: 12 }}>
+            {[
+              ['심박수', <VitalValue worker={worker} unit="bpm" />],
+              ['산소포화도', validSpo2 ? `${worker.spo2}%` : '측정 대기'],
+              ['HRV', validHrv ? `${Number(worker.hrv).toFixed(1)}` : '측정 대기'],
+              ['가속도 X / Y / Z', recentSensor && [worker.ax, worker.ay, worker.az].every(v => v != null) ? [worker.ax, worker.ay, worker.az].join(' / ') : '데이터 대기'],
+              ['자이로 X / Y / Z', recentSensor && [worker.gx, worker.gy, worker.gz].every(v => v != null) ? [worker.gx, worker.gy, worker.gz].join(' / ') : '데이터 대기'],
+              ['자세', recentSensor && worker.posture ? postureLabel(worker.posture) : '데이터 대기'],
+              ['추락 판정', recentSensor && worker.fallState ? worker.fallState : '데이터 대기'],
+              ['추락 신뢰도', recentSensor && worker.fallConfidence != null ? String(worker.fallConfidence) : '데이터 대기'],
+            ].map(([label, value]) => (
+              <div key={label} style={{ background: '#f7f9fc', borderRadius: 12, padding: '12px 14px' }}>
+                <div style={{ fontSize: 12, color: '#64748b' }}>{label}</div>
+                <strong style={{ display: 'block', marginTop: 6, fontSize: 14 }}>{value}</strong>
+              </div>
+            ))}
+          </div>
+          <p style={{ margin: '12px 0 0', color: '#64748b', fontSize: 12 }}>0으로 전송된 생체신호는 유효한 측정값으로 간주하지 않습니다.</p>
+        </section>
+      </div>
+
+      <DeleteWorkerModal
+        worker={worker}
+        open={deleteOpen}
+        onClose={() =>
+          setDeleteOpen(false)
+        }
+        onDelete={
+          handleDelete
+        }
+      />
+
+      <ActionToast
+        message={toast}
+        onClose={() =>
+          setToast('')
+        }
+      />
+    </>
+  );
 }

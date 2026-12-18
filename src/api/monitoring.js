@@ -48,11 +48,11 @@ export async function getHelmetStatusList() {
 
 /**
  * 낙상(FALLEN) 이력 전체 조회 — 실제 백엔드 연동
- * GET /api/workers/alerts
+ * GET /api/workers/alerts?type=FALL (건강만 이상인 기록은 서버가 빼고 준다)
  * 응답: { success, message, data: [{ deviceId, state, recordedAt }] }
  */
 export async function getFallAlerts() {
-  const res = await api.get('/api/workers/alerts')
+  const res = await api.get('/api/workers/alerts?type=FALL')
   return res.data
 }
 
@@ -63,6 +63,6 @@ export async function getFallAlerts() {
  * 해당 deviceId가 한 번도 데이터를 보낸 적이 없으면 404 (Error throw)
  */
 export async function getHelmetStatus(deviceId) {
-  const res = await api.get(`/api/workers/${deviceId}`)
+  const res = await api.get(`/api/workers/status/${deviceId}`)
   return res.data
 }
